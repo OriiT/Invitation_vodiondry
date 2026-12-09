@@ -1,4 +1,5 @@
-// Budget du mariage : postes de dépense (forfaits et montants par personne), nombre de personnes et totaux.
+// Budget du mariage : postes de dépense (forfaits et montants par personne), nombre de personnes et totaux,
+// paiements (ce qui a été payé ou avancé pour chaque poste, quand et par qui).
 // Montants en Ariary, nombres entiers. Le nombre de personnes vient de la liste d'invités (trois scénarios)
 // plus les personnes « hors liste » (réglage budget_extra_people).
 
@@ -65,8 +66,12 @@ export async function updateBudgetItem(db: D1Database, id: number, input: Budget
     .run();
 }
 
+/** Supprime un poste et ses paiements. */
 export async function deleteBudgetItem(db: D1Database, id: number): Promise<void> {
-  await db.prepare('DELETE FROM budget_items WHERE id = ?1').bind(id).run();
+  await db.batch([
+    db.prepare('DELETE FROM budget_payments WHERE item_id = ?1').bind(id),
+    db.prepare('DELETE FROM budget_items WHERE id = ?1').bind(id),
+  ]);
 }
 
 // ---------------------------------------------------------------- montants
@@ -183,4 +188,184 @@ export function computeBudget(items: Pick<BudgetItem, 'kind' | 'amount'>[], peop
 /** Total d'un poste pour un nombre de personnes : le montant pour un forfait, montant × personnes sinon. */
 export function itemTotal(item: Pick<BudgetItem, 'kind' | 'amount'>, people: number): number {
   return item.kind === 'forfait' ? item.amount : item.amount * people;
+}
+
+// ---------------------------------------------------------------- paiements
+
+/** Qui a payé (ou avancé) : Rojo ou Orimbato. */
+export type Payer = 'rojo' | 'orimbato';
+export const PAYERS: Payer[] = ['rojo', 'orimbato'];
+export const PAYER_LABEL: Record<Payer, string> = { rojo: 'Rojo', orimbato: 'Orimbato' };
+
+export const NOTE_MAX = 100;
+/** Premier jour accepté pour la date d'un paiement (garde-fou contre une faute de frappe). */
+export const PAYMENT_DATE_MIN = '2024-01-01';
+
+export interface BudgetPayment {
+  id: number;
+  item_id: number;
+  amount: number;
+  /** AAAA-MM-JJ */
+  paid_on: string;
+  payer: Payer;
+  note: string;
+  created_at: string;
+}
+
+export interface PaymentInput {
+  amount: number;
+  paid_on: string;
+  payer: Payer;
+  note: string;
+}
+
+const PAYMENT_COLUMNS = 'id, item_id, amount, paid_on, payer, note, created_at';
+
+/** Tous les paiements, du plus ancien au plus récent. */
+export async function listBudgetPayments(db: D1Database): Promise<BudgetPayment[]> {
+  const { results } = await db
+    .prepare(`SELECT ${PAYMENT_COLUMNS} FROM budget_payments ORDER BY paid_on, id`)
+    .all<BudgetPayment>();
+  return results;
+}
+
+export async function getBudgetPayment(db: D1Database, id: number): Promise<BudgetPayment | null> {
+  return db.prepare(`SELECT ${PAYMENT_COLUMNS} FROM budget_payments WHERE id = ?1`).bind(id).first<BudgetPayment>();
+}
+
+/**
+ * Enregistre un paiement. `token` (jeton du formulaire, facultatif) : un second envoi du même formulaire
+ * (double clic) n'ajoute rien et renvoie le paiement déjà enregistré.
+ */
+export async function createBudgetPayment(
+  db: D1Database,
+  itemId: number,
+  input: PaymentInput,
+  token: string | null = null,
+): Promise<BudgetPayment> {
+  const row = await db
+    .prepare(
+      `INSERT INTO budget_payments (item_id, amount, paid_on, payer, note, form_token)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT(form_token) DO NOTHING
+       RETURNING ${PAYMENT_COLUMNS}`,
+    )
+    .bind(itemId, input.amount, input.paid_on, input.payer, input.note, token)
+    .first<BudgetPayment>();
+  if (row) return row;
+  const existing = await db
+    .prepare(`SELECT ${PAYMENT_COLUMNS} FROM budget_payments WHERE form_token = ?1`)
+    .bind(token)
+    .first<BudgetPayment>();
+  return existing!;
+}
+
+export async function deleteBudgetPayment(db: D1Database, id: number): Promise<void> {
+  await db.prepare('DELETE FROM budget_payments WHERE id = ?1').bind(id).run();
+}
+
+/** État d'un poste : rien à payer, à payer, payé en partie, soldé, payé au-delà du montant prévu. */
+export type PayState = 'none' | 'todo' | 'partial' | 'done' | 'over';
+
+export interface ItemPayment {
+  /** Montant à payer (forfait, ou montant par personne × personnes de l'estimation). */
+  due: number;
+  /** Total payé ou avancé. */
+  paid: number;
+  /** Reste à payer (0 si soldé ou dépassé). */
+  rest: number;
+  /** Payé au-delà du montant prévu (0 sinon). */
+  over: number;
+  byPayer: Record<Payer, number>;
+  count: number;
+  state: PayState;
+}
+
+export function itemPayment(due: number, payments: Pick<BudgetPayment, 'amount' | 'payer'>[]): ItemPayment {
+  const byPayer: Record<Payer, number> = { rojo: 0, orimbato: 0 };
+  let paid = 0;
+  for (const p of payments) {
+    paid += p.amount;
+    byPayer[p.payer] += p.amount;
+  }
+  const rest = Math.max(due - paid, 0);
+  const over = Math.max(paid - due, 0);
+  let state: PayState;
+  if (due === 0 && paid === 0) state = 'none';
+  else if (paid === 0) state = 'todo';
+  else if (over > 0) state = 'over';
+  else if (rest > 0) state = 'partial';
+  else state = 'done';
+  return { due, paid, rest, over, byPayer, count: payments.length, state };
+}
+
+export interface PaymentSummary {
+  /** Total à payer (somme des postes, estimation). */
+  due: number;
+  /** Total payé ou avancé. */
+  paid: number;
+  /** Reste à payer : somme des restes de chaque poste (un poste payé en trop ne réduit pas le reste des autres). */
+  rest: number;
+  /** Déjà réglé sur le total à payer, en % arrondi à l'unité inférieure (100 seulement si tout est soldé). */
+  percent: number;
+  byPayer: Record<Payer, number>;
+  countByPayer: Record<Payer, number>;
+  /** Postes qui restent à payer, entièrement ou en partie. */
+  openItems: number;
+}
+
+export function paymentSummary(rows: ItemPayment[], payments: Pick<BudgetPayment, 'payer'>[]): PaymentSummary {
+  const byPayer: Record<Payer, number> = { rojo: 0, orimbato: 0 };
+  const countByPayer: Record<Payer, number> = { rojo: 0, orimbato: 0 };
+  let due = 0;
+  let paid = 0;
+  let rest = 0;
+  let openItems = 0;
+  for (const r of rows) {
+    due += r.due;
+    paid += r.paid;
+    rest += r.rest;
+    if (r.rest > 0) openItems++;
+    for (const k of PAYERS) byPayer[k] += r.byPayer[k];
+  }
+  for (const p of payments) countByPayer[p.payer]++;
+  const settled = due - rest;
+  const percent = due > 0 ? Math.floor((settled / due) * 100) : 0;
+  return { due, paid, rest, percent, byPayer, countByPayer, openItems };
+}
+
+const MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+
+/** « 2026-11-03 » → « 3 nov. 2026 » ; sans l'année si elle vaut `omitYear` (« 3 nov. »). */
+export function formatDay(date: string, omitYear?: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return date;
+  const day = `${Number(m[3])}\u00a0${MONTHS[Number(m[2]) - 1] ?? m[2]}`;
+  return m[1] === omitYear ? day : `${day} ${m[1]}`;
+}
+
+/** Lendemain d'une date AAAA-MM-JJ. */
+export function nextDay(date: string): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Date saisie → AAAA-MM-JJ, ou null si invalide. Acceptés : « 2026-11-03 » (champ date du navigateur),
+ * « 03/11/2026 », « 3/11/2026 », « 3.11.2026 », « 3-11-2026 ».
+ */
+export function parseDay(input: string): string | null {
+  const s = input.trim();
+  let y: string, mo: string, d: string;
+  let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (m) [, y, mo, d] = m;
+  else {
+    m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(s);
+    if (!m) return null;
+    [, d, mo, y] = m;
+  }
+  const iso = `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  const t = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(t.getTime()) && t.toISOString().startsWith(iso) ? iso : null;
 }

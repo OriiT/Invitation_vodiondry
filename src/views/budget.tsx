@@ -1,5 +1,6 @@
-// Page « Budget » : trois scénarios (prévu, estimation, confirmé), personnes hors liste, postes « par personne »
-// et « forfaits », ajout et modification d'un poste. Aucun JavaScript propre à la page.
+// Page « Budget → Prévisions » : trois scénarios (prévu, estimation, confirmé), personnes hors liste, postes
+// « par personne » et « forfaits », ajout et modification d'un poste. Aucun JavaScript propre à la page.
+// Le suivi des paiements est sur l'onglet « Paiements » (views/budget-payments.tsx).
 
 import type { FC } from 'hono/jsx';
 import {
@@ -20,6 +21,42 @@ import { plural } from './guests-ui';
 import { Csrf, Layout } from './layout';
 
 type Flash = { kind: 'ok' | 'err'; text: string } | null | undefined;
+
+/** Paiements déjà enregistrés pour un poste (nombre et total), pour prévenir avant de le supprimer. */
+export interface ItemPaid {
+  count: number;
+  paid: number;
+}
+
+/** Résumé des paiements affiché sous les scénarios. */
+export interface PaidOverview {
+  paid: number;
+  rest: number;
+  due: number;
+}
+
+/** Onglets du budget : prévisions (postes, scénarios) et paiements (ce qui a été payé, par qui, ce qui reste). */
+export const BudgetTabs: FC<{ active: 'previsions' | 'paiements' }> = ({ active }) => (
+  <nav class="bg-tabs no-print" aria-label="Budget">
+    <a href="/admin/budget" class={active === 'previsions' ? 'active' : undefined} aria-current={active === 'previsions' ? 'page' : undefined}>
+      Prévisions
+    </a>
+    <a
+      href="/admin/budget/paiements"
+      class={active === 'paiements' ? 'active' : undefined}
+      aria-current={active === 'paiements' ? 'page' : undefined}
+    >
+      Paiements
+    </a>
+  </nav>
+);
+
+/** Question de confirmation avant de supprimer un poste (ses paiements partent avec lui). */
+export function deleteQuestion(item: BudgetItem, paid?: ItemPaid): string {
+  if (!paid || !paid.count) return `Supprimer « ${item.label} » du budget ?`;
+  const n = paid.count > 1 ? `ses ${paid.count} paiements` : 'son paiement';
+  return `Supprimer « ${item.label} » du budget, avec ${n} (${formatAr(paid.paid)}) ?`;
+}
 
 /** Valeurs du formulaire d'un poste telles que saisies (réaffichées en cas d'erreur). */
 export interface BudgetFormValues {
@@ -85,13 +122,13 @@ const ItemTitle: FC<{ item: BudgetItem }> = ({ item }) => (
 
 const Amount: FC<{ n: number }> = ({ n }) => <span class={n === 0 ? 'muted' : undefined}>{formatAr(n)}</span>;
 
-const ItemActions: FC<{ item: BudgetItem; csrf: string }> = ({ item, csrf }) => (
+const ItemActions: FC<{ item: BudgetItem; csrf: string; paid?: ItemPaid }> = ({ item, csrf, paid }) => (
   <td class="cell-actions no-print" data-label="Actions">
     <div class="actions">
       <a class="btn btn-sm" href={`/admin/budget/${item.id}/edit`} aria-label={`Modifier « ${item.label} »`}>
         Modifier
       </a>
-      <form method="post" action={`/admin/budget/${item.id}/delete`} data-confirm={`Supprimer « ${item.label} » du budget ?`}>
+      <form method="post" action={`/admin/budget/${item.id}/delete`} data-confirm={deleteQuestion(item, paid)}>
         <Csrf token={csrf} />
         <button type="submit" class="btn btn-sm btn-danger" aria-label={`Supprimer « ${item.label} »`}>
           Supprimer
@@ -101,7 +138,9 @@ const ItemActions: FC<{ item: BudgetItem; csrf: string }> = ({ item, csrf }) => 
   </td>
 );
 
-const PerPersonTable: FC<{ items: BudgetItem[]; totals: BudgetTotals; csrf: string }> = ({ items, totals, csrf }) => {
+type PaidMap = Map<number, ItemPaid>;
+
+const PerPersonTable: FC<{ items: BudgetItem[]; totals: BudgetTotals; csrf: string; paid: PaidMap }> = ({ items, totals, csrf, paid }) => {
   const sc = totals.scenarios;
   const colLabel = (k: ScenarioKey) => `${SCENARIO_LABEL[k]} (${pers(sc[k].people)})`;
   return (
@@ -139,7 +178,7 @@ const PerPersonTable: FC<{ items: BudgetItem[]; totals: BudgetTotals; csrf: stri
                       <Amount n={itemTotal(it, sc[k].people)} />
                     </td>
                   ))}
-                  <ItemActions item={it} csrf={csrf} />
+                  <ItemActions item={it} csrf={csrf} paid={paid.get(it.id)} />
                 </tr>
               ))
             ) : (
@@ -172,7 +211,7 @@ const PerPersonTable: FC<{ items: BudgetItem[]; totals: BudgetTotals; csrf: stri
   );
 };
 
-const ForfaitTable: FC<{ items: BudgetItem[]; totals: BudgetTotals; csrf: string }> = ({ items, totals, csrf }) => (
+const ForfaitTable: FC<{ items: BudgetItem[]; totals: BudgetTotals; csrf: string; paid: PaidMap }> = ({ items, totals, csrf, paid }) => (
   <section class="bg-section" id="forfaits" aria-labelledby="forfaits-t">
     <h2 class="bg-section-t" id="forfaits-t">
       Forfaits <span class="muted bg-section-sub">montant fixe, quel que soit le nombre de personnes</span>
@@ -196,7 +235,7 @@ const ForfaitTable: FC<{ items: BudgetItem[]; totals: BudgetTotals; csrf: string
                 <td class="num" data-label="Montant">
                   <Amount n={it.amount} />
                 </td>
-                <ItemActions item={it} csrf={csrf} />
+                <ItemActions item={it} csrf={csrf} paid={paid.get(it.id)} />
               </tr>
             ))
           ) : (
@@ -308,9 +347,13 @@ export interface BudgetPageProps {
   /** Champ « personnes hors liste » (valeur saisie et erreur éventuelle). */
   extraValue: string;
   extraError?: string;
+  /** Paiements par poste (pour la confirmation de suppression). */
+  paid: PaidMap;
+  /** Résumé des paiements (estimation). */
+  overview: PaidOverview;
 }
 
-export const BudgetPage: FC<BudgetPageProps> = ({ csrf, flash, items, people, totals, v, e, extraValue, extraError }) => {
+export const BudgetPage: FC<BudgetPageProps> = ({ csrf, flash, items, people, totals, v, e, extraValue, extraError, paid, overview }) => {
   const perPerson = items.filter((it) => it.kind === 'par_personne');
   const forfaits = items.filter((it) => it.kind === 'forfait');
   return (
@@ -323,6 +366,7 @@ export const BudgetPage: FC<BudgetPageProps> = ({ csrf, flash, items, people, to
           </a>
         </div>
       </div>
+      <BudgetTabs active="previsions" />
       <p class="muted bg-intro">
         Option retenue : grande salle de La Rizière et Grill Traiteur Parasoly (menu 3). Le nombre de personnes suit la liste
         d’invités et leurs réponses.
@@ -337,6 +381,13 @@ export const BudgetPage: FC<BudgetPageProps> = ({ csrf, flash, items, people, to
       <p class="bg-formula">
         <b>Total</b> = forfaits ({formatAr(totals.forfaits)}) + montants par personne ({formatAr(totals.perPerson)}) × nombre de
         personnes.
+      </p>
+
+      <p class="bg-paid">
+        <a href="/admin/budget/paiements">
+          <b>Paiements</b> : {formatAr(overview.paid)} déjà payé{overview.paid > 0 ? 's' : ''} · reste {formatAr(overview.rest)} à
+          payer (estimation) →
+        </a>
       </p>
 
       <section class="card bg-extra" id="personnes" aria-labelledby="personnes-t">
@@ -370,8 +421,8 @@ export const BudgetPage: FC<BudgetPageProps> = ({ csrf, flash, items, people, to
         </p>
       </section>
 
-      <PerPersonTable items={perPerson} totals={totals} csrf={csrf} />
-      <ForfaitTable items={forfaits} totals={totals} csrf={csrf} />
+      <PerPersonTable items={perPerson} totals={totals} csrf={csrf} paid={paid} />
+      <ForfaitTable items={forfaits} totals={totals} csrf={csrf} paid={paid} />
 
       <section class="card narrow" id="ajouter" aria-labelledby="ajouter-t">
         <h2 id="ajouter-t">Ajouter un poste de dépense</h2>
@@ -397,9 +448,11 @@ export interface BudgetEditProps {
   item: BudgetItem;
   v: BudgetFormValues;
   e: BudgetFormErrors;
+  /** Paiements déjà enregistrés pour ce poste. */
+  paid?: ItemPaid;
 }
 
-export const BudgetEditPage: FC<BudgetEditProps> = ({ csrf, flash, item, v, e }) => (
+export const BudgetEditPage: FC<BudgetEditProps> = ({ csrf, flash, item, v, e, paid }) => (
   <Layout title={`Poste : ${item.label}`} active="budget" csrf={csrf} flash={flash} styles={STYLES}>
     <p class="back no-print">
       <a href="/admin/budget">← Budget</a>
@@ -427,8 +480,14 @@ export const BudgetEditPage: FC<BudgetEditProps> = ({ csrf, flash, item, v, e })
     </section>
     <section class="card narrow danger-zone">
       <h2>Supprimer ce poste</h2>
-      <p class="muted">« {item.label} » disparaîtra du budget et des totaux.</p>
-      <form method="post" action={`/admin/budget/${item.id}/delete`} data-confirm={`Supprimer « ${item.label} » du budget ?`}>
+      <p class="muted">
+        « {item.label} » disparaîtra du budget et des totaux
+        {paid && paid.count
+          ? `, avec ${paid.count > 1 ? `ses ${paid.count} paiements` : 'son paiement'} (${formatAr(paid.paid)})`
+          : ''}
+        .
+      </p>
+      <form method="post" action={`/admin/budget/${item.id}/delete`} data-confirm={deleteQuestion(item, paid)}>
         <Csrf token={csrf} />
         <button type="submit" class="btn btn-danger">
           Supprimer ce poste

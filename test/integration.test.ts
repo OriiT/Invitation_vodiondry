@@ -32,6 +32,8 @@ async function seed(s: AdminSession): Promise<Seeded> {
   const frais = { label: HOSTILE, detail: '<b>gras</b>', kind: 'forfait', amount: '400 000' };
   expect((await adminPost(s, '/admin/budget', frais)).status).toBe(303);
   const item = await env.DB.prepare('SELECT id FROM budget_items WHERE label = ?1').bind(HOSTILE).first<{ id: number }>();
+  const paiement = { amount: '100 000', paid_on: '2026-11-03', payer: 'orimbato', note: '<b>gras</b>' };
+  expect((await adminPost(s, `/admin/budget/${item!.id}/paiements`, paiement)).status).toBe(303);
   return { guestId: hostile.id, tableId: table!.id, budgetItemId: item!.id };
 }
 
@@ -91,6 +93,8 @@ describe('administration : cohérence de toutes les pages', () => {
       '/admin?status=none&q=soa',
       '/admin/tables/print',
       `/admin/budget/${budgetItemId}/edit`,
+      '/admin/budget/paiements',
+      `/admin/budget/paiements?open=${budgetItemId}`,
     ]) {
       await checkPage(s, path);
     }
@@ -98,7 +102,7 @@ describe('administration : cohérence de toutes les pages', () => {
 
   it('les pages sont aussi correctes avec une base vide', async () => {
     const s = await login();
-    for (const path of [...NAV_PAGES, '/admin/tables/print']) await checkPage(s, path);
+    for (const path of [...NAV_PAGES, '/admin/tables/print', '/admin/budget/paiements']) await checkPage(s, path);
     const cards = await adminGet(s, '/admin/tables/cards');
     expect(cards.status).toBe(200);
     expect((await cards.text()).startsWith('<!doctype html>')).toBe(true);
@@ -116,6 +120,7 @@ describe('administration : cohérence de toutes les pages', () => {
       '/admin/tables/cards',
       '/admin/budget',
       `/admin/budget/${budgetItemId}/edit`,
+      '/admin/budget/paiements',
     ];
     for (const path of pages) {
       const html = await (await adminGet(s, path)).text();
