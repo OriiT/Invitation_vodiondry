@@ -447,8 +447,8 @@ database_id = "8c1f2a4e-1234-4abc-9def-0123456789ab"
 npx wrangler d1 migrations apply vodiondry --remote
 ```
 
-Répondez **y** (oui) à la question. Le terminal affiche `0001_init.sql ✅`, `0002_former_names.sql ✅`
-puis `0003_budget.sql ✅`.
+Répondez **y** (oui) à la question. Le terminal affiche `0001_init.sql ✅`, `0002_former_names.sql ✅`,
+`0003_budget.sql ✅` puis `0004_budget_payments.sql ✅`.
 
 ### Étape B5 — Choisir le mot de passe de l’administration
 
@@ -666,9 +666,28 @@ d’invités : le budget se met à jour tout seul quand les réponses arrivent.
 - **Exporter (CSV)** : chaque poste avec ses totaux, puis les sous-totaux, le nombre de personnes,
   le total et le coût par personne des trois colonnes (s’ouvre dans Excel).
 
-Rien à faire pour l’installer : avec la mise en ligne automatique (partie 2), la table du budget
-est créée à la prochaine mise en ligne (`migrations/0003_budget.sql`, appliquée par GitHub Actions) ;
-avec la partie 3, `npm run deploy` s’en charge.
+**Paiements** (deuxième onglet en haut de la page Budget, à côté de **Prévisions**) : pour chaque poste,
+ce qui a déjà été payé ou avancé, quand, par qui (Rojo ou Orimbato), et ce qui reste à payer.
+
+- En haut : **Déjà payé** (avec le pourcentage du total), **Reste à payer**, **Payé par Rojo** et
+  **Payé par Orimbato**, et l’écart entre les deux.
+- Puis un poste par ligne : à payer, payé, reste et son état (*À payer*, *En partie*, *Soldé*,
+  *Payé en trop*). Les montants par personne sont calculés avec l’**estimation** (comme pour le traiteur).
+- **Enregistrer un paiement** : cliquez sur le poste pour l’ouvrir, tapez le montant (la date du jour
+  est déjà remplie, changez-la si besoin ; note facultative : « acompte », « Mvola »…), puis cliquez sur
+  **Rojo** ou **Orimbato** selon qui a payé. C’est tout : la ligne et les totaux se mettent à jour sans
+  recharger la page. « Reste à payer : … » sous la saisie remplit le montant avec le reste du poste
+  (pratique pour solder). Un double clic n’enregistre le paiement qu’une fois.
+- **Une erreur ?** ✕ à droite du paiement pour le supprimer, puis saisissez-le à nouveau.
+- **Historique** (en bas) : tous les paiements, du plus récent au plus ancien.
+- **Exporter les paiements (CSV)** : chaque paiement (date, poste, montant, payé par, note), puis
+  à payer / payé / reste par poste et le total.
+- Supprimer un poste dans **Prévisions** supprime aussi ses paiements (la confirmation le précise).
+
+Rien à faire pour l’installer : avec la mise en ligne automatique (partie 2), les tables du budget
+sont créées à la prochaine mise en ligne (`migrations/0003_budget.sql` et
+`migrations/0004_budget_payments.sql`, appliquées par GitHub Actions) ; avec la partie 3,
+`npm run deploy` s’en charge.
 
 ### Réglages
 
@@ -702,14 +721,14 @@ npm run deploy
 Dans cet ordre (tout se fait dans le navigateur) :
 
 1. (Facultatif) Gardez un souvenir : **/admin → Import / export → Exporter (CSV)** (invités et réponses)
-   et **/admin → Budget → Exporter (CSV)** (budget).
+   et **/admin → Budget → Exporter (CSV)** (budget), **Budget → Paiements → Exporter les paiements (CSV)**.
 2. Si vous utilisez la mise en ligne automatique (partie 2) : GitHub → **Actions → Tests et mise en
    ligne → ⋯ → Disable workflow** (sinon une future modification de `main` recréerait le site).
 3. Tableau de bord Cloudflare :
    - **Workers & Pages → vodiondry → Settings → Delete** : le site et l’administration ne sont plus
      accessibles (les secrets sont supprimés avec lui) ;
    - **Storage & Databases → D1 → vodiondry → Settings → Delete** : la base de données (invités,
-     réponses, ouvertures, tables, budget) est **définitivement** effacée.
+     réponses, ouvertures, tables, budget, paiements) est **définitivement** effacée.
 4. Seulement ensuite : GitHub → **Settings → Secrets and variables → Actions** : supprimez les quatre
    secrets ; Cloudflare → **My Profile → API Tokens** : supprimez le jeton ; sur le serveur, supprimez
    le fichier `.env` s’il existe.
@@ -838,14 +857,17 @@ Faites ce choix **avant** d’envoyer les invitations : les liens déjà envoyé
 - Email aux mariés à chaque réponse d’un invité (facultatif) : `src/lib/notify.ts`, envoyé par l’API de
   Resend après la réponse (l’invité n’attend pas, une panne de Resend ne bloque pas sa réponse).
 - Administration rendue côté serveur (`src/routes/admin/`, `src/views/`), un peu de JavaScript sans
-  framework (`public/vd/admin.js`, `public/vd/tables.js` + SortableJS pour le glisser-déposer).
+  framework (`public/vd/admin.js`, `public/vd/tables.js` + SortableJS pour le glisser-déposer,
+  `public/vd/budget.js` pour enregistrer un paiement sans recharger la page).
 - Base de données : `migrations/0001_init.sql` — `guests`, `responses` (une ligne par réponse ou
   changement, la plus récente fait foi), `opens` (ouvertures du lien : date, navigateur ; des visites
   à moins de 30 minutes d’intervalle comptent pour une), `tables`, `settings` ;
   `migrations/0002_former_names.sql` — `former_names` (anciens noms des invités renommés et noms des
   invités supprimés, consultés par l’import) ; `migrations/0003_budget.sql` — `budget_items` (postes du
   budget : forfaits et montants par personne, préremplis avec l’option retenue du fichier Excel) et le
-  réglage `budget_extra_people` (personnes hors liste d’invités, 7 au départ). Les nouvelles migrations
+  réglage `budget_extra_people` (personnes hors liste d’invités, 7 au départ) ;
+  `migrations/0004_budget_payments.sql` — `budget_payments` (paiements : poste, montant, date, payé par
+  Rojo ou Orimbato, note). Les nouvelles migrations
   sont appliquées automatiquement à chaque mise en ligne (GitHub Actions ou `npm run deploy`).
 
 | Adresse | Rôle |

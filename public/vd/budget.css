@@ -82,3 +82,186 @@ table.bg-table-ff td.num { width: 1%; }
 /* ---- formulaire d'un frais */
 textarea.bg-detail { min-height: 0; } /* hauteur : 3 lignes (rows) */
 .bg-edit-was { margin: 0 0 12px; overflow-wrap: anywhere; }
+
+/* ---- onglets du budget : Prévisions / Paiements */
+.bg-tabs {
+  display: inline-flex; gap: 2px; padding: 3px; margin: -2px 0 14px; border-radius: 999px;
+  background: #ebe2d6; border: 1px solid var(--line);
+}
+.bg-tabs a {
+  padding: 6px 16px; border-radius: 999px; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 0.92rem;
+}
+.bg-tabs a:hover { color: var(--ink); }
+.bg-tabs a.active { background: #fff; color: var(--brown); box-shadow: 0 1px 2px rgba(60, 40, 20, 0.12); }
+
+/* ---- Prévisions : résumé des paiements */
+.bg-paid { margin: -6px 0 16px; font-size: 0.92rem; font-variant-numeric: tabular-nums; }
+.bg-paid a { color: var(--brown); text-decoration: none; }
+.bg-paid a:hover { text-decoration: underline; }
+
+/* ==== Paiements ==== */
+.py-tiles { display: grid; grid-template-columns: 1.25fr 1fr 1fr 1fr; gap: 12px; margin-bottom: 8px; }
+@media (max-width: 960px) { .py-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) {
+  .py-tiles { gap: 8px; }
+  .py-tiles .bg-tile { padding: 12px; }
+  .py-tiles .bg-total { font-size: 1.35rem; }
+  .py-tiles .bg-tile.is-main { grid-column: 1 / -1; padding: 11px; }
+  .py-tiles .bg-tile.is-main .bg-total { font-size: 1.7rem; }
+  .py-tiles .bg-tile:nth-child(2) { grid-column: 1 / -1; }
+  .py-tiles .bg-tile-t { text-transform: none; letter-spacing: 0; font-size: 0.9rem; }
+}
+.py-zero { color: var(--ok) !important; }
+.py-tile-rojo .bg-tile-t { color: #7b3b6e; }
+.py-tile-orimbato .bg-tile-t { color: #2f5a8a; }
+.py-gap { margin: 0 0 16px; }
+.py-tiles + .bg-section { margin-top: 16px; }
+
+/* barre de progression */
+.py-bar { display: block; height: 5px; border-radius: 999px; background: #eee5d9; overflow: hidden; margin-top: 4px; }
+.py-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--brown); }
+.py-bar.is-full > span { background: var(--ok); }
+.py-bar-lg { height: 8px; margin: 6px 0 2px; }
+
+/* ---- liste des postes (lignes repliables) */
+.py-list { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.py-head, .py-sum {
+  display: grid; align-items: center; column-gap: 14px;
+  grid-template-columns: 1rem minmax(0, 1fr) 8.5rem 9rem 8.5rem 7.2rem;
+  grid-template-areas: "chev name due paid rest state";
+  padding: 10px 14px;
+}
+.py-head {
+  font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted);
+  background: #fbf8f4; border-bottom: 1px solid var(--line); padding-top: 8px; padding-bottom: 8px;
+}
+.py-head::before { content: ''; }
+.py-head > span:nth-child(n + 2):nth-child(-n + 4) { text-align: right; }
+.py-item { border-bottom: 1px solid var(--line); }
+.py-item:last-child { border-bottom: 0; }
+.py-sum { cursor: pointer; list-style: none; -webkit-tap-highlight-color: transparent; }
+.py-sum::-webkit-details-marker { display: none; }
+.py-sum::before {
+  grid-area: chev; content: ''; width: 8px; height: 8px; margin-left: 2px;
+  border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+  transform: rotate(-45deg); transition: transform 0.15s;
+}
+.py-item[open] > .py-sum::before { transform: rotate(45deg); margin-top: -4px; }
+.py-sum:hover { background: #fdfaf6; }
+.py-sum:focus-visible { outline: 2px solid var(--brown); outline-offset: -2px; }
+.py-item[open] > .py-sum { background: #fbf6ef; }
+.py-name { grid-area: name; min-width: 0; display: flex; flex-direction: column; }
+.py-label { font-weight: 700; overflow-wrap: anywhere; }
+.py-sub { font-size: 0.82rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.py-nums { display: contents; }
+.py-col { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.py-col-l { display: none; }
+.py-due { grid-area: due; }
+.py-paid { grid-area: paid; font-weight: 600; position: relative; }
+/* Barre sous le montant payé, sans changer la hauteur de la ligne : montants alignés avec « À payer » et « Reste ». */
+.py-paid > .py-bar { position: absolute; left: 0; right: 0; bottom: -7px; margin: 0; }
+.py-rest { grid-area: rest; font-weight: 600; }
+.py-state { grid-area: state; text-align: right; }
+.py-badge-partial { background: #f1e4d3; color: var(--brown); }
+.py-item.is-none .py-label { font-weight: 600; color: var(--muted); }
+
+/* contenu d'un poste ouvert */
+.py-body { padding: 4px 14px 14px calc(14px + 1rem + 14px); background: #fbf6ef; }
+.py-info { margin: 0 0 8px; overflow-wrap: anywhere; }
+.py-over { color: var(--no); font-weight: 600; }
+.py-none { margin: 0 0 10px; }
+.py-pays { list-style: none; margin: 0 0 6px; padding: 0; }
+.py-pay {
+  display: grid; align-items: center; column-gap: 12px;
+  grid-template-columns: 6.2rem 8.5rem max-content minmax(0, 1fr) max-content max-content;
+  padding: 5px 0; border-bottom: 1px dashed var(--line); font-variant-numeric: tabular-nums;
+}
+.py-pay:last-child { border-bottom: 0; }
+.py-pay-date { color: var(--muted); white-space: nowrap; }
+.py-pay-amount { font-weight: 700; text-align: right; white-space: nowrap; }
+.py-pay-note { color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
+.py-saved { color: var(--ok); font-size: 0.82rem; font-weight: 600; white-space: nowrap; }
+.py-pay.is-new { animation: py-new 2.4s ease-out; border-radius: 6px; }
+@keyframes py-new { 0%, 40% { background: #fdf3d8; } 100% { background: transparent; } }
+.py-pay-del { margin: 0; }
+.py-x {
+  width: 32px; height: 32px; border-radius: 999px; border: 1px solid transparent; background: transparent;
+  color: var(--muted); font: inherit; font-size: 0.9rem; cursor: pointer;
+}
+.py-x:hover { color: var(--no); background: var(--no-bg); border-color: #e9c4bf; }
+.py-x:focus-visible { outline: 2px solid var(--brown); outline-offset: 1px; }
+.py-split { margin: 0 0 10px; font-variant-numeric: tabular-nums; }
+
+/* saisie d'un paiement : montant, date, note, puis « Rojo » ou « Orimbato » */
+.py-add { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.py-add-t { font-size: 0.8rem; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+.py-add-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.py-add input { min-height: 40px; }
+.py-add input.py-amount { flex: 0 1 10.5rem; font-variant-numeric: tabular-nums; }
+.py-add input.py-date { flex: 0 1 10.5rem; width: auto; }
+.py-add input.py-note { flex: 1 1 10rem; width: auto; }
+.py-who { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; }
+.py-who-l { font-size: 0.85rem; color: var(--muted); font-weight: 600; margin: 0 2px 0 4px; white-space: nowrap; }
+.py-who.is-invalid .py-btn, .py-who.is-asking .py-btn { box-shadow: 0 0 0 3px #f3d27a; }
+.py-btn { min-width: 6.4rem; }
+.py-btn-rojo { background: #f3e9f1; border-color: #dcc0d6; color: #7b3b6e; }
+.py-btn-rojo:hover { background: #ead6e6; border-color: #7b3b6e; }
+.py-btn-orimbato { background: #e8eef6; border-color: #bccde3; color: #2f5a8a; }
+.py-btn-orimbato:hover { background: #d8e3f1; border-color: #2f5a8a; }
+.py-btn[disabled] { opacity: 0.6; }
+.py-fill-wrap { margin: 6px 0 0; display: none; }
+.py-js .py-fill-wrap { display: block; }
+.py-fill {
+  border: 0; background: none; padding: 2px 0; font: inherit; font-size: 0.85rem; color: var(--brown);
+  text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.py-fill:hover { text-decoration-style: solid; }
+.py-err { display: block; margin: 8px 0 0; }
+.py-howto { margin: 10px 2px 0; }
+
+/* historique */
+table.py-journal td.num { white-space: nowrap; }
+table.py-journal td.py-j-label a { color: var(--ink); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+table.py-journal td.py-j-label a:hover { color: var(--brown); text-decoration: underline; }
+
+/* Tablette : colonnes plus étroites. */
+@media (min-width: 761px) and (max-width: 960px) {
+  .py-head, .py-sum { grid-template-columns: 1rem minmax(0, 1fr) 7.6rem 8rem 7.6rem 6.6rem; column-gap: 10px; }
+  .py-pay { grid-template-columns: 5.6rem 7.6rem max-content minmax(0, 1fr) max-content max-content; }
+}
+
+/* Téléphone : nom et état sur la première ligne, puis à payer / payé / reste. */
+@media (max-width: 760px) {
+  .py-head { display: none; }
+  .py-sum {
+    grid-template-columns: 1rem minmax(0, 1fr) max-content;
+    grid-template-areas: "chev name state" "nums nums nums";
+    row-gap: 8px; column-gap: 10px; padding: 12px 12px 14px;
+  }
+  .py-nums { grid-area: nums; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding-left: calc(1rem + 10px); }
+  .py-due, .py-paid, .py-rest { grid-area: auto; }
+  .py-sum::before { align-self: start; margin-top: 7px; }
+  .py-item[open] > .py-sum::before { margin-top: 3px; }
+  .py-col { text-align: left; font-size: 0.92rem; }
+  .py-col-l { display: block; font-size: 0.72rem; color: var(--muted); font-weight: 400; text-transform: uppercase; letter-spacing: 0.03em; }
+  .py-rest { text-align: right; }
+  .py-state { align-self: start; }
+  .py-body { padding: 4px 12px 14px; }
+  .py-pay {
+    grid-template-columns: max-content minmax(0, 1fr) max-content max-content;
+    grid-template-areas: "date amount who del" "note note note note" "saved saved saved saved";
+    row-gap: 2px; column-gap: 10px;
+  }
+  .py-pay-date { grid-area: date; }
+  .py-pay-amount { grid-area: amount; text-align: left; }
+  .py-pay > .badge { grid-area: who; }
+  .py-pay-note { grid-area: note; }
+  .py-pay-note:empty { display: none; }
+  .py-saved { grid-area: saved; }
+  .py-pay-del { grid-area: del; }
+  .py-add-row { gap: 8px; }
+  .py-add input.py-amount, .py-add input.py-date { flex: 1 1 8rem; }
+  .py-add input.py-note { flex: 1 1 100%; }
+  .py-who { flex: 1 1 100%; flex-wrap: nowrap; }
+  .py-who .py-btn { flex: 1 1 0; min-height: 44px; }
+}

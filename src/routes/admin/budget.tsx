@@ -6,6 +6,10 @@
 //   POST /:id/delete   supprimer un poste
 //   POST /personnes    personnes hors liste d'invités (réglage budget_extra_people)
 //   GET  /export.csv   export CSV
+//   GET  /paiements                  suivi des paiements : par poste, payé / reste, par qui (Rojo, Orimbato)
+//   POST /:id/paiements              enregistrer un paiement (montant, date, note, payé par)
+//   POST /paiements/:pid/delete      supprimer un paiement
+//   GET  /paiements.csv              export CSV des paiements
 // Session et jeton CSRF sont vérifiés en amont (routes/admin/index.tsx).
 
 import { Hono, type Context } from 'hono';
@@ -14,28 +18,58 @@ import {
   BUDGET_KINDS,
   computeBudget,
   createBudgetItem,
+  createBudgetPayment,
   deleteBudgetItem,
+  deleteBudgetPayment,
   DETAIL_MAX,
   EXTRA_PEOPLE_MAX,
   extraPeopleOf,
   getBudgetItem,
+  getBudgetPayment,
   groupDigits,
+  itemPayment,
   itemTotal,
   KIND_LABEL,
   LABEL_MAX,
   listBudgetItems,
+  listBudgetPayments,
+  nextDay,
+  NOTE_MAX,
+  PAYER_LABEL,
+  PAYERS,
+  PAYMENT_DATE_MIN,
   parseAmount,
+  parseDay,
+  paymentSummary,
   peopleCounts,
   SCENARIOS,
   updateBudgetItem,
   type BudgetInput,
   type BudgetItem,
   type BudgetKind,
+  type BudgetPayment,
+  type Payer,
+  type PaymentInput,
+  type PeopleCounts,
 } from '../../lib/budget';
 import { listGuests } from '../../lib/db';
 import { toCsv } from '../../lib/import';
-import { getSettings, setSettings, todayMadagascar } from '../../lib/settings';
-import { BudgetEditPage, BudgetPage, EMPTY_BUDGET_FORM, type BudgetFormErrors, type BudgetFormValues } from '../../views/budget';
+import { formatDateFr, getSettings, setSettings, todayMadagascar } from '../../lib/settings';
+import {
+  BudgetEditPage,
+  BudgetPage,
+  EMPTY_BUDGET_FORM,
+  type BudgetFormErrors,
+  type BudgetFormValues,
+  type ItemPaid,
+} from '../../views/budget';
+import {
+  PaymentsPage,
+  type JournalEntry,
+  type PaymentFormErrors,
+  type PaymentFormValues,
+  type PaymentRow,
+} from '../../views/budget-payments';
 import { NotFoundPage } from '../../views/guests-ui';
 
 const app = new Hono<AppEnv>();
@@ -114,10 +148,42 @@ function itemValues(item: BudgetItem): BudgetFormValues {
 // ---------------------------------------------------------------- données de la page
 
 async function loadBudget(db: D1Database) {
-  const [items, guests, settings] = await Promise.all([listBudgetItems(db), listGuests(db), getSettings(db)]);
+  const [items, guests, settings, payments] = await Promise.all([
+    listBudgetItems(db),
+    listGuests(db),
+    getSettings(db),
+    listBudgetPayments(db),
+  ]);
   const extra = extraPeopleOf(settings.budget_extra_people);
   const people = peopleCounts(guests, extra);
-  return { items, people, totals: computeBudget(items, people), extra };
+  return { items, people, totals: computeBudget(items, people), extra, payments };
+}
+
+/**
+ * Une ligne par poste (par personne d'abord, puis forfaits, comme sur la page Prévisions) avec ses paiements.
+ * Montant à payer : forfait, ou montant par personne × personnes de l'estimation.
+ */
+function paymentRows(items: BudgetItem[], payments: BudgetPayment[], people: PeopleCounts): PaymentRow[] {
+  const byItem = new Map<number, BudgetPayment[]>();
+  for (const p of payments) {
+    const list = byItem.get(p.item_id);
+    if (list) list.push(p);
+    else byItem.set(p.item_id, [p]);
+  }
+  const ordered = [...items.filter((it) => it.kind === 'par_personne'), ...items.filter((it) => it.kind === 'forfait')];
+  return ordered.map((item) => {
+    const list = byItem.get(item.id) ?? [];
+    return { item, payments: list, pay: itemPayment(itemTotal(item, people.estimation), list) };
+  });
+}
+
+function paidByItem(payments: BudgetPayment[]): Map<number, ItemPaid> {
+  const out = new Map<number, ItemPaid>();
+  for (const p of payments) {
+    const cur = out.get(p.item_id) ?? { count: 0, paid: 0 };
+    out.set(p.item_id, { count: cur.count + 1, paid: cur.paid + p.amount });
+  }
+  return out;
 }
 
 interface RenderOptions {
@@ -130,7 +196,11 @@ interface RenderOptions {
 }
 
 async function renderPage(c: Ctx, o: RenderOptions = {}) {
-  const { items, people, totals, extra } = await loadBudget(c.env.DB);
+  const { items, people, totals, extra, payments } = await loadBudget(c.env.DB);
+  const summary = paymentSummary(
+    paymentRows(items, payments, people).map((r) => r.pay),
+    payments,
+  );
   let flash = o.flash ?? null;
   if (!flash && !o.status) {
     const ok = c.req.query('ok');
@@ -147,6 +217,8 @@ async function renderPage(c: Ctx, o: RenderOptions = {}) {
       e={o.e ?? {}}
       extraValue={o.extraValue ?? String(extra)}
       extraError={o.extraError}
+      paid={paidByItem(payments)}
+      overview={{ paid: summary.paid, rest: summary.rest, due: summary.due }}
     />,
     o.status ?? 200,
   );
@@ -183,10 +255,19 @@ async function loadItem(c: Ctx): Promise<BudgetItem | null> {
   return id ? getBudgetItem(c.env.DB, id) : null;
 }
 
+async function itemPaid(db: D1Database, id: number): Promise<ItemPaid> {
+  const row = await db
+    .prepare('SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS paid FROM budget_payments WHERE item_id = ?1')
+    .bind(id)
+    .first<ItemPaid>();
+  return row ?? { count: 0, paid: 0 };
+}
+
 app.get('/:id{[0-9]+}/edit', async (c) => {
   const item = await loadItem(c);
   if (!item) return notFound(c);
-  return c.html(<BudgetEditPage csrf={c.get('csrf')} item={item} v={itemValues(item)} e={{}} />);
+  const paid = await itemPaid(c.env.DB, item.id);
+  return c.html(<BudgetEditPage csrf={c.get('csrf')} item={item} v={itemValues(item)} e={{}} paid={paid} />);
 });
 
 app.get('/:id{[0-9]+}', async (c) => {
@@ -200,7 +281,8 @@ app.post('/:id{[0-9]+}', async (c) => {
   const v = readBudgetForm(await c.req.parseBody());
   const { input, errors } = validateBudget(v);
   if (!input) {
-    return c.html(<BudgetEditPage csrf={c.get('csrf')} flash={errorFlash(errors)} item={item} v={v} e={errors} />, 400);
+    const paid = await itemPaid(c.env.DB, item.id);
+    return c.html(<BudgetEditPage csrf={c.get('csrf')} flash={errorFlash(errors)} item={item} v={v} e={errors} paid={paid} />, 400);
   }
   await updateBudgetItem(c.env.DB, item.id, input);
   return c.redirect(`/admin/budget?ok=updated#frais-${item.id}`, 303);
@@ -235,6 +317,133 @@ app.get('/export.csv', async (c) => {
   return c.body(toCsv(rows), 200, {
     'Content-Type': 'text/csv; charset=utf-8',
     'Content-Disposition': `attachment; filename="budget-vodiondry-${todayMadagascar()}.csv"`,
+  });
+});
+
+
+// ---------------------------------------------------------------- paiements
+
+/** Saisie d'un paiement → valeurs (réaffichées telles quelles en cas d'erreur). */
+function readPaymentForm(body: FormBody): PaymentFormValues {
+  return { amount: str(body, 'amount'), paid_on: str(body, 'paid_on'), note: str(body, 'note'), payer: str(body, 'payer') };
+}
+
+export function validatePayment(
+  v: PaymentFormValues,
+  today: string,
+): { input: PaymentInput | null; errors: PaymentFormErrors } {
+  const errors: PaymentFormErrors = {};
+
+  const amount = parseAmount(v.amount);
+  if (!v.amount.trim()) errors.amount = 'Indiquez le montant payé (ex. 150\u00a0000).';
+  else if (amount === null) errors.amount = 'Montant invalide : nombre entier d’Ariary, sans virgule (ex. 150\u00a0000).';
+  else if (amount === 0) errors.amount = 'Le montant doit être supérieur à 0.';
+
+  // Date vide : aujourd'hui (le champ est prérempli ; un navigateur sans calendrier peut l'avoir laissé vide).
+  const paidOn = v.paid_on.trim() ? parseDay(v.paid_on) : today;
+  if (paidOn === null) errors.paid_on = 'Date invalide (ex. 03/11/2026).';
+  else if (paidOn < PAYMENT_DATE_MIN) errors.paid_on = `Date trop ancienne (avant le ${formatDateFr(PAYMENT_DATE_MIN)}).`;
+  // Demain accepté : décalage horaire entre Madagascar et le téléphone de la personne qui saisit.
+  else if (paidOn > nextDay(today)) errors.paid_on = 'Date dans le futur : indiquez le jour où le paiement a été fait.';
+
+  const payer = PAYERS.includes(v.payer as Payer) ? (v.payer as Payer) : null;
+  if (!payer) errors.payer = 'Choisissez qui a payé : Rojo ou Orimbato.';
+
+  const note = v.note.replace(/\s+/g, ' ').trim();
+  if ([...note].length > NOTE_MAX) errors.note = `Note trop longue (${NOTE_MAX} caractères maximum).`;
+
+  if (Object.keys(errors).length || amount === null || paidOn === null || !payer) return { input: null, errors };
+  return { input: { amount, paid_on: paidOn, payer, note }, errors };
+}
+
+/** Jeton du formulaire de saisie (UUID) ; autre chose est ignoré. */
+function formToken(body: FormBody): string | null {
+  const t = str(body, 'token');
+  return /^[0-9a-f-]{36}$/i.test(t) ? t : null;
+}
+
+interface PaymentsRenderOptions {
+  status?: 200 | 400;
+  flash?: Flash;
+  failed?: { itemId: number; v: PaymentFormValues; e: PaymentFormErrors };
+}
+
+async function renderPayments(c: Ctx, o: PaymentsRenderOptions = {}) {
+  const { items, people, payments } = await loadBudget(c.env.DB);
+  const rows = paymentRows(items, payments, people);
+  const labels = new Map(items.map((it) => [it.id, it.label]));
+  const journal: JournalEntry[] = [...payments].reverse().map((p) => ({ ...p, label: labels.get(p.item_id) ?? '' }));
+  let flash = o.flash ?? null;
+  if (!flash && c.req.query('gone') === '1') flash = { kind: 'ok', text: 'Ce paiement avait déjà été supprimé.' };
+  return c.html(
+    <PaymentsPage
+      csrf={c.get('csrf')}
+      flash={flash}
+      rows={rows}
+      summary={paymentSummary(
+        rows.map((r) => r.pay),
+        payments,
+      )}
+      people={people.estimation}
+      today={todayMadagascar()}
+      openId={parseId(c.req.query('open'))}
+      newId={parseId(c.req.query('new'))}
+      failed={o.failed ?? null}
+      journal={journal}
+    />,
+    o.status ?? 200,
+  );
+}
+
+app.get('/paiements', (c) => renderPayments(c));
+
+app.post('/:id{[0-9]+}/paiements', async (c) => {
+  const item = await loadItem(c);
+  if (!item) return notFound(c);
+  const body = await c.req.parseBody();
+  const v = readPaymentForm(body);
+  const { input, errors } = validatePayment(v, todayMadagascar());
+  if (!input) {
+    const flash: Flash = { kind: 'err', text: `Paiement non enregistré (« ${item.label} ») : ${Object.values(errors).join(' ')}` };
+    return renderPayments(c, { status: 400, flash, failed: { itemId: item.id, v, e: errors } });
+  }
+  const payment = await createBudgetPayment(c.env.DB, item.id, input, formToken(body));
+  return c.redirect(`/admin/budget/paiements?open=${item.id}&new=${payment.id}#poste-${item.id}`, 303);
+});
+
+app.post('/paiements/:pid{[0-9]+}/delete', async (c) => {
+  const id = parseId(c.req.param('pid'));
+  const payment = id ? await getBudgetPayment(c.env.DB, id) : null;
+  // Déjà supprimé (double clic, autre onglet) : retour à la page plutôt qu'une erreur.
+  if (!payment) return c.redirect('/admin/budget/paiements?gone=1', 303);
+  await deleteBudgetPayment(c.env.DB, payment.id);
+  return c.redirect(`/admin/budget/paiements?open=${payment.item_id}#poste-${payment.item_id}`, 303);
+});
+
+export const PAYMENTS_EXPORT_HEADER = ['Date', 'Poste', 'Montant', 'Payé par', 'Note'];
+export const PAYMENTS_ITEMS_HEADER = ['Poste', 'À payer (estimation)', 'Payé', 'Reste', 'Payé par Rojo', 'Payé par Orimbato'];
+
+app.get('/paiements.csv', async (c) => {
+  const { items, people, payments } = await loadBudget(c.env.DB);
+  const rows = paymentRows(items, payments, people);
+  const labels = new Map(items.map((it) => [it.id, it.label]));
+  const s = paymentSummary(
+    rows.map((r) => r.pay),
+    payments,
+  );
+  const out: unknown[][] = [PAYMENTS_EXPORT_HEADER];
+  for (const p of payments) {
+    out.push([formatDateFr(p.paid_on), labels.get(p.item_id) ?? '', p.amount, PAYER_LABEL[p.payer], p.note]);
+  }
+  out.push([]);
+  out.push(PAYMENTS_ITEMS_HEADER);
+  for (const r of rows) {
+    out.push([r.item.label, r.pay.due, r.pay.paid, r.pay.rest, r.pay.byPayer.rojo, r.pay.byPayer.orimbato]);
+  }
+  out.push(['Total', s.due, s.paid, s.rest, s.byPayer.rojo, s.byPayer.orimbato]);
+  return c.body(toCsv(out), 200, {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="paiements-vodiondry-${todayMadagascar()}.csv"`,
   });
 });
 
